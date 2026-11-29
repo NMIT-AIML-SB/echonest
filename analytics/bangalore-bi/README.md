@@ -1,8 +1,7 @@
 # Biodiversity islands (BIs) of Bengaluru from satellite NDVI
 
 This project finds patches of green vegetation ("biodiversity islands") in Bengaluru from a satellite
-vegetation map (NDVI), measures their size, and links them to eBird hotspots and to signs of human activity
-(roads and buildings). It is research code, written step by step with our professor's feedback.
+vegetation map (NDVI), measures their size, and links them to eBird hotspots. It is research code, written step by step with our professor's feedback.
 
 ## In plain words
 
@@ -72,10 +71,6 @@ python ../src/hotspot_bi_area.py
 # Map of the BIs around Ferns Residency (outlines + areas on satellite imagery)
 python ../src/ferns_residency_map.py
 
-# Human activity around each microBI (roads and buildings from OpenStreetMap)
-python ../src/download_osm_layers.py --boundary bbmp_boundary_FINAL.geojson
-python ../src/compute_human_activity.py
-
 # Lakes (needs a raster whose band 2 is NDWI)
 python ../src/detect_lakes_ndwi.py --raster Bangalore_NDVI_NDWI.tif --boundary bbmp_boundary_FINAL.geojson
 ```
@@ -91,8 +86,6 @@ python ../src/detect_lakes_ndwi.py --raster Bangalore_NDVI_NDWI.tif --boundary b
 | `make_interactive_map.py` | Zoomable map: click a microBI, search by ID, satellite view | `microBIs_full.geojson` | `bangalore_microBIs_interactive.html` | Opened in a headless browser (search and popup work); real map tiles not tested offline |
 | `hotspot_bi_area.py` | Area of the BI at every eBird hotspot | NDVI raster, hotspot workbook | `Bengaluru_Hotspot_BI_Area_2026.xlsx` | Real data |
 | `ferns_residency_map.py` | BIs in a 400 x 520 m box around Ferns Residency, on satellite imagery | NDVI raster | `ferns_residency_map.html` / `.png`, CSV | Real data; satellite download not tested offline |
-| `download_osm_layers.py`, `overpass_resilient.py` | Downloads OSM roads and buildings, survives timeouts, resumes | internet | `osm_cache_roads/`, `osm_cache_buildings/` | Simulated failing server (the live servers could not be reached while testing) |
-| `compute_human_activity.py` | Per microBI: roads, buildings and distance to the nearest road within a buffer (default 50 m) and a score | OSM layers, microBIs | `microBI_human_activity.csv`, plots | Hand-checked case and a speed test on made-up data; not yet run on real OSM data |
 | `detect_lakes_ndwi.py` | Lakes from NDWI | raster with NDWI in band 2 | `lakes.geojson` | Made-up data only; not yet run on real NDWI |
 | `gee/export_ndvi_ndwi.js` | Creates the NDVI + NDWI raster | Google Earth Engine account | GeoTIFF in Google Drive | Cannot be tested outside Earth Engine |
 
@@ -128,8 +121,7 @@ Re-running with another raster gives different numbers.
    `prepare_boundary.py --gap-m 0`.
 5. **Hotspot pins are not always on vegetation** (roads, lake edges). For those we report the nearest BI and the
    distance; read the distance before using the area.
-6. **OpenStreetMap may be incomplete** in some parts of the city, so human-activity scores can be too low there.
-7. **Lake area is not the official lake area.** It is the water seen in one composite image.
+6. **Lake area is not the official lake area.** It is the water seen in one composite image.
 
 ## Tests
 
@@ -137,12 +129,12 @@ Re-running with another raster gives different numbers.
 python -m pytest
 ```
 The tests use small made-up data with known answers (for example: diagonal pixels form one BI; the thin-bridge fix
-splits two blocks joined by a strip; the downloader resumes without downloading again).
+splits two blocks joined by a strip; lake detection ignores small specks).
 
 ## Data and licences
 
 Data is not stored in this repository (see `data/README.md`). The city boundary comes from Data{Meet}
-Municipal_Spatial_Data, roads and buildings from OpenStreetMap contributors (ODbL), bird data from eBird.
+Municipal_Spatial_Data, bird data from eBird.
 Check each source's terms before sharing the data. No licence has been chosen for the code yet.
 
 ## Authors

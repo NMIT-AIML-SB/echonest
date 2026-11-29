@@ -9,7 +9,6 @@
 *.html
 work/
 outputs/
-osm_cache_*/
 BBMP_wards_raw.geojson
 
 # Python

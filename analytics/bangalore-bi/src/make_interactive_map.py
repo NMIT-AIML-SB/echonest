@@ -4,11 +4,9 @@ Interactive map of Bangalore's microBIs -- opens in any web browser, no software
 What the viewer can do:
   * Zoom/pan over SATELLITE imagery (default) or a street map, and compare each detected
     patch with what is really on the ground.
-  * Click any microBI -> popup with ID, area, mean NDVI, pixel count, location
-    (plus human-activity numbers if microBI_human_activity.csv is present).
+  * Click any microBI -> popup with ID, area, mean NDVI, pixel count, location.
   * Search by ID (box at top-left) -> the map flies to that microBI, outlines it in red and opens its popup.
-  * Measure distances with the ruler (top-left), e.g. to check a 50 m buffer by eye.
-  * Switch colouring between NDVI and human-activity score (layer control, top-right).
+  * Measure distances with the ruler (top-left).
 
 Run:
     python make_interactive_map.py            -> bangalore_microBIs_interactive.html
@@ -19,7 +17,6 @@ Needs internet when VIEWING the map (map tiles and Leaflet are loaded from the w
 import os
 import sys
 import numpy as np
-import pandas as pd
 import geopandas as gpd
 import shapely
 import folium
@@ -27,7 +24,6 @@ import branca.colormap as cm
 from folium.plugins import Search, Fullscreen, MeasureControl
 
 MICROBI_FILE  = "microBIs_full.geojson"
-ACTIVITY_CSV  = "microBI_human_activity.csv"      # optional (from compute_human_activity.py)
 BOUNDARY_FILE = "bbmp_boundary_FINAL.geojson"     # optional
 OUT_HTML      = "bangalore_microBIs_interactive.html"
 
@@ -41,27 +37,18 @@ def load_data():
     gdf["geometry"] = [shapely.set_precision(g, 1e-6) for g in gdf.geometry]   # ~0.1 m: smaller file
     gdf = gdf[~gdf.geometry.is_empty].copy()
 
-    extra = []
-    if os.path.exists(ACTIVITY_CSV):
-        act = pd.read_csv(ACTIVITY_CSV)
-        score_cols = [c for c in act.columns if c.startswith("score_")]
-        if score_cols:
-            suffix = score_cols[0][len("score_"):]
-            extra = [c for c in [f"score_{suffix}", f"road_count_{suffix}", f"building_count_{suffix}",
-                                 "dist_nearest_road_m", "activity_class"] if c in act.columns]
-            gdf = gdf.merge(act[["ID"] + extra], on="ID", how="left")
-    for c, nd in [("area_acres", 3), ("mean_ndvi", 3), ("dist_nearest_road_m", 1)]:
+    for c, nd in [("area_acres", 3), ("mean_ndvi", 3)]:
         if c in gdf.columns:
             gdf[c] = gdf[c].round(nd)
     # lat/lon as TEXT with 5 decimals (~1 m): popups round plain numbers to 3 decimals (~100 m)
     gdf["lat"] = gdf["lat"].map(lambda v: f"{v:.5f}")
     gdf["lon"] = gdf["lon"].map(lambda v: f"{v:.5f}")
     gdf["search_id"] = gdf["ID"].astype(str)
-    return gdf, extra
+    return gdf
 
 
 def build_map(focus_id=None, out_html=OUT_HTML):
-    gdf, extra = load_data()
+    gdf = load_data()
     minx, miny, maxx, maxy = gdf.total_bounds
 
     m = folium.Map(location=[(miny + maxy) / 2, (minx + maxx) / 2], zoom_start=11,
@@ -77,17 +64,6 @@ def build_map(focus_id=None, out_html=OUT_HTML):
 
     fields = ["ID", "area_acres", "mean_ndvi", "pixel_count", "lat", "lon"]
     aliases = ["microBI ID", "Area (acres)", "Mean NDVI", "Pixels", "Latitude", "Longitude"]
-    pretty = {"dist_nearest_road_m": "Distance to nearest road (m)", "activity_class": "Activity class (relative)"}
-    for c in extra:
-        fields.append(c)
-        if c.startswith("score_"):
-            aliases.append("Human-activity score (" + c[6:] + " buffer)")
-        elif c.startswith("road_count_"):
-            aliases.append("Road features in buffer")
-        elif c.startswith("building_count_"):
-            aliases.append("Buildings in buffer")
-        else:
-            aliases.append(pretty.get(c, c))
     data = gdf[fields + ["search_id", "geometry"]]
 
     vmax = float(np.nanquantile(gdf["mean_ndvi"], 0.99))
@@ -104,20 +80,6 @@ def build_map(focus_id=None, out_html=OUT_HTML):
         zoom_on_click=False,
     ).add_to(m)
     ndvi_cmap.add_to(m)
-
-    score_col = next((c for c in extra if c.startswith("score_")), None)
-    if score_col:
-        smax = float(np.nanquantile(gdf[score_col], 0.98))
-        act_cmap = cm.LinearColormap(["#ffffb2", "#fd8d3c", "#e31a1c", "#800026"], vmin=0, vmax=max(smax, 1),
-                                     caption="Human-activity score (capped at 98th percentile)")
-        folium.GeoJson(
-            data, name="microBIs coloured by human-activity score", show=False,
-            style_function=lambda f: {"fillColor": act_cmap(min(f["properties"][score_col] or 0, smax)),
-                                      "color": "#111111", "weight": 1, "fillOpacity": 0.75},
-            highlight_function=lambda f: hl,
-            tooltip=folium.GeoJsonTooltip(fields=["ID", score_col], aliases=["microBI", "score"], sticky=False),
-            popup=folium.GeoJsonPopup(fields=fields, aliases=aliases, max_width=320),
-        ).add_to(m)
 
     Search(layer=ndvi_layer, geom_type="Polygon", search_label="search_id", search_zoom=19,
            placeholder="Search microBI ID (e.g. 123)", collapsed=False, position="topleft").add_to(m)
