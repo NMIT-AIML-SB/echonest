@@ -24,6 +24,7 @@ import geopandas as gpd
 import numpy as np
 import rasterio
 import rasterio.io
+from pyproj import Transformer
 from rasterio.features import shapes
 from rasterio.mask import mask as rio_mask
 from rasterio.warp import Resampling, calculate_default_transform, reproject
@@ -33,6 +34,8 @@ from shapely.ops import unary_union
 
 SQM_PER_ACRE = 4046.8564224
 STRUCT8 = np.ones((3, 3))          # 8-connectivity: all 8 neighbours, diagonals included
+N_BOUNDARY_POINTS = 10
+BOUNDARY_POINT_COLS = [f"b{i}_{c}" for i in range(1, N_BOUNDARY_POINTS + 1) for c in ("lat", "lon")]
 
 
 def utm_crs_for_bounds(bounds):
@@ -130,16 +133,54 @@ def detect_patches(mask, value_raster, min_acres, max_acres, transform, pixel_ar
     return out
 
 
-def to_geodataframe(patches, crs, value_name="mean_ndvi"):
-    """GeoDataFrame in lat/lon with ID, area, mean value, pixel count and centroid lat/lon."""
-    cols = ["ID", "area_acres", value_name, "pixel_count", "lat", "lon", "geometry"]
+def bi_boundary_coords(geom_utm, to_wgs, n_points=N_BOUNDARY_POINTS):
+    """Central (lat, lon) and `n_points` evenly spaced (lat, lon) points around the BI boundary."""
+    c_lon, c_lat = to_wgs.transform(geom_utm.centroid.x, geom_utm.centroid.y)
+    poly = max(geom_utm.geoms, key=lambda g: g.area) if geom_utm.geom_type == "MultiPolygon" else geom_utm
+    ring = poly.exterior
+    pts = []
+    for i in range(n_points):
+        pt = ring.interpolate(i / n_points, normalized=True)
+        lo, la = to_wgs.transform(pt.x, pt.y)
+        pts.append((round(float(la), 6), round(float(lo), 6)))
+    return round(float(c_lat), 6), round(float(c_lon), 6), pts
+
+
+def format_boundary_points(pts):
+    """Format a list of (lat, lon) tuples into a readable string."""
+    return "; ".join(f"({la:.6f}, {lo:.6f})" for la, lo in pts)
+
+
+def boundary_point_dict(pts):
+    """Flatten [(lat, lon), ...] into {'b1_lat': ..., 'b1_lon': ..., ...}."""
+    row = {"boundary_points_10": format_boundary_points(pts)}
+    for idx, (la, lo) in enumerate(pts, 1):
+        row[f"b{idx}_lat"] = la
+        row[f"b{idx}_lon"] = lo
+    return row
+
+
+def to_geodataframe(patches, crs, value_name="mean_ndvi", n_boundary_points=N_BOUNDARY_POINTS):
+    """GeoDataFrame in lat/lon with ID, area, mean value, pixel count, centroid lat/lon, and 10 boundary points."""
+    cols = ["ID", "area_acres", value_name, "pixel_count", "lat", "lon", "boundary_points_10", *BOUNDARY_POINT_COLS, "geometry"]
     if not patches:
         return gpd.GeoDataFrame({c: [] for c in cols}, geometry="geometry", crs="EPSG:4326")
-    g = gpd.GeoDataFrame([{"ID": p["id"], "area_acres": round(p["area_acres"], 3),
-                           value_name: round(p["mean_value"], 4), "pixel_count": p["pixel_count"],
-                           "geometry": p["boundary"]} for p in patches], crs=crs)
-    c = gpd.GeoSeries(g.geometry.centroid, crs=crs).to_crs("EPSG:4326")   # centroid in metres, then lat/lon
-    g["lat"], g["lon"] = c.y.values, c.x.values
+    to_wgs = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
+    rows = []
+    for p in patches:
+        c_lat, c_lon, pts = bi_boundary_coords(p["boundary"], to_wgs, n_points=n_boundary_points)
+        rec = {
+            "ID": p["id"],
+            "area_acres": round(p["area_acres"], 3),
+            value_name: round(p["mean_value"], 4),
+            "pixel_count": p["pixel_count"],
+            "lat": c_lat,
+            "lon": c_lon,
+            **boundary_point_dict(pts),
+            "geometry": p["boundary"],
+        }
+        rows.append(rec)
+    g = gpd.GeoDataFrame(rows, crs=crs)
     return g.to_crs("EPSG:4326")
 
 
@@ -172,7 +213,7 @@ def run(ndvi_path, boundary_path=None, out_dir=".", threshold=0.4, micro_min=0.5
             result[f"{name}_outside"] = n_out
     if write:
         os.makedirs(out_dir, exist_ok=True)
-        cols = ["ID", "area_acres", "mean_ndvi", "pixel_count", "lat", "lon"]
+        cols = ["ID", "area_acres", "mean_ndvi", "pixel_count", "lat", "lon", "boundary_points_10", *BOUNDARY_POINT_COLS]
         micro_gdf.to_file(os.path.join(out_dir, "microBIs_full.geojson"), driver="GeoJSON")
         macro_gdf.to_file(os.path.join(out_dir, "macroBIs.geojson"), driver="GeoJSON")
         micro_gdf[cols].to_csv(os.path.join(out_dir, "microBIs_summary.csv"), index=False)

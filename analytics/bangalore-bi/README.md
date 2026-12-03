@@ -1,142 +1,132 @@
-# Biodiversity islands (BIs) of Bengaluru from satellite NDVI
+# Biodiversity Islands (BIs) of Bengaluru — Satellite NDVI & eBird Analysis
 
-This project finds patches of green vegetation ("biodiversity islands") in Bengaluru from a satellite
-vegetation map (NDVI), measures their size, and links them to eBird hotspots. It is research code, written step by step with our professor's feedback.
+This project detects **Biodiversity Islands (BIs)** across Bengaluru from Sentinel-2 NDVI satellite imagery, calculates real-world areas in acres, outputs central and 10-point boundary coordinates for every patch, and links BIs to Bengaluru eBird hotspots.
 
-## In plain words
+---
 
-1. A satellite image is turned into an **NDVI** map: every 10 m x 10 m pixel gets a "greenness" value.
-2. Pixels with NDVI of **0.4 or more** are called *green*.
-3. Green pixels that touch each other (sideways or diagonally) form one **BI**.
-4. We measure each BI: area in acres, average NDVI, outline, and centre point.
+## How It Works
 
-## Definitions used
+1. **Satellite Greenness (NDVI):** Sentinel-2 imagery (`10 m` resolution) is exported as an NDVI GeoTIFF (`NDVI = (NIR - Red) / (NIR + Red)`).
+2. **Metric Reprojection & City Clipping:** The raster is reprojected to **UTM Zone 43N (`EPSG:32643`)** so areas are measured in true square metres and acres, and clipped to the clean **BBMP city boundary** (`~710 sq km`, built from 243 wards).
+3. **Vegetation Mask & Connectivity:** Pixels with `NDVI >= 0.4` are classified as green. Touching green pixels (8-connectivity, including diagonals) form one **BI**.
+4. **Thin-Bridge Handling:** An optional morphological opening (`binary_erosion` + `binary_dilation`, 1 iteration) removes 1-pixel-wide strips so distinct parks are not merged by narrow roadside foliage. Both **plain connectivity** and **thin-bridge fix** variants are supported.
+5. **Geometry & Coordinates:** Every detected BI exports its **area (acres)**, **mean NDVI**, **pixel count**, **central centroid `(lat, lon)`**, and **10 evenly spaced boundary `(lat, lon)` coordinates** around its perimeter (`boundary_points_10` and `b1_lat, b1_lon ... b10_lat, b10_lon`).
 
-| Term | Meaning |
+---
+
+## Definitions
+
+| Term | Definition |
 |---|---|
-| NDVI | (NIR - Red) / (NIR + Red). Higher means more vegetation. |
-| BI | A connected group of green pixels (NDVI >= 0.4, 8-connectivity). Any size. |
-| microBI | A BI of 0.5 to 4 acres. |
-| macroBI | A BI larger than 4 acres. |
-| Lake | A connected group of water pixels, found from NDWI = (Green - NIR) / (Green + NIR), NDWI > 0. |
-| Thin-bridge fix | Removes 1-pixel-wide strips first, so two patches joined only by a thin strip are not merged. |
+| **NDVI** | `(NIR - Red) / (NIR + Red)` — vegetation greenness index (`>= 0.4` = green) |
+| **BI** | Any 8-connected group of green pixels (`NDVI >= 0.4`), unrestricted by size |
+| **microBI** | A BI between `0.5` and `4.0` acres |
+| **macroBI** | A BI larger than `4.0` acres |
+| **Lake** | An 8-connected water body from `NDWI = (Green - NIR) / (Green + NIR) > 0` |
+| **Thin-bridge fix** | Removes 1-pixel-wide connecting strips before labelling components |
 
-## Folder layout
+---
 
+## Folder Layout
+
+```text
+bangalore-bi/
+├── README.md
+├── requirements.txt        # Python dependencies (Python 3.10+)
+├── gee/
+│   └── export_ndvi_ndwi.js # Google Earth Engine Sentinel-2 export script
+├── src/                    # Single-purpose analysis & mapping scripts
+├── tests/                  # Automated pytest suite (6 tests)
+└── data/
+    └── README.md           # Notes on external input datasets (not committed)
 ```
-src/      the scripts (one job each, described below)
-gee/      Google Earth Engine script that creates the NDVI raster
-tests/    automatic checks on small made-up data (run: python -m pytest)
-data/     notes about the input data (the data itself is NOT in this repo)
-```
 
-## Setup
+---
 
-Python 3.10 or newer.
-```
+## Setup & Quick Start
+
+```bash
 pip install -r requirements.txt
-```
-
-## Quick start
-
-Work in one folder, for example `work/`, and run the scripts from inside it. Put your input files there.
-Scripts read and write in the current folder.
-
-```
 mkdir work && cd work
+```
 
-# 1. City boundary (downloads the ward file, repairs it, writes bbmp_boundary_FINAL.geojson)
+Place `Bangalore_NDVI.tif` (exported from `gee/export_ndvi_ndwi.js`) and `Bengaluru_Hotspot_Annual_Summary_2026.xlsx` inside `work/` (gitignored), then run:
+
+```bash
+# 1. Build clean BBMP city boundary (~710 sq km)
 python ../src/prepare_boundary.py
 
-# 2. NDVI raster: run gee/export_ndvi_ndwi.js in Google Earth Engine,
-#    then copy the downloaded GeoTIFF into this folder (we call it Bangalore_NDVI.tif).
-
-# 3. Find the microBIs and macroBIs
+# 2. Detect microBIs & macroBIs (outputs GeoJSONs + summary CSVs with center & 10 boundary pts)
 python ../src/detect_bis.py --ndvi Bangalore_NDVI.tif --boundary bbmp_boundary_FINAL.geojson
 
-# 4. Check them and describe them
-python ../src/plot_bis_in_boundary.py --bis microBIs_full.geojson     # are all inside the city?
-python ../src/bi_distributions.py                                     # size and NDVI distributions
+# 3. Validate boundary coverage & plot size/NDVI distributions
+python ../src/plot_bis_in_boundary.py --bis microBIs_full.geojson
+python ../src/bi_distributions.py
 
-# 5. Zoomable map of all microBIs (open the .html in a browser, needs internet)
-python ../src/make_interactive_map.py
-```
-
-More steps:
-
-```
-# BI area at every eBird hotspot (needs the hotspot workbook from the eBird analysis)
-python ../src/hotspot_bi_area.py
-
-# Map of the BIs around Ferns Residency (outlines + areas on satellite imagery)
+# 4. Task 1: Ferns Residency 400 x 520 m satellite map (HTML, PNG & CSV)
 python ../src/ferns_residency_map.py
 
-# Lakes (needs a raster whose band 2 is NDWI)
+# 5. Task 2: BI area, center/boundary points & nearby BIs (<=500 m) for all eBird hotspots
+python ../src/hotspot_bi_area.py
+
+#    Optional single-hotspot query:
+python ../src/hotspot_bi_area.py --hotspot "Ferns Residency"
+
+# 6. Zoomable interactive map of all microBIs
+python ../src/make_interactive_map.py
+
+# 7. Optional lake detection (requires 2-band NDVI+NDWI GeoTIFF)
 python ../src/detect_lakes_ndwi.py --raster Bangalore_NDVI_NDWI.tif --boundary bbmp_boundary_FINAL.geojson
 ```
 
-## What each script does
+---
 
-| Script | Does | Needs | Creates | How it was checked |
+## Script Reference
+
+| Script | Purpose | Needs | Creates | Verification |
 |---|---|---|---|---|
-| `prepare_boundary.py` | One clean BBMP city boundary (about 710 sq km) | internet | `bbmp_boundary_FINAL.geojson` | Run on the real data |
-| `detect_bis.py` | Finds microBIs and macroBIs | NDVI raster, boundary | `microBIs_full.geojson`, `macroBIs.geojson`, summary CSVs | Real data; reproduces our earlier results (see below); tests |
-| `plot_bis_in_boundary.py` | Counts and maps BIs inside / outside the boundary | BI file, boundary | `*_in_boundary.png` | Real data |
-| `bi_distributions.py` | Area histogram (0.1-acre bins), NDVI histogram, mean and standard deviation counts | `microBIs_summary.csv` | PNGs and CSVs | Real data |
-| `make_interactive_map.py` | Zoomable map: click a microBI, search by ID, satellite view | `microBIs_full.geojson` | `bangalore_microBIs_interactive.html` | Opened in a headless browser (search and popup work); real map tiles not tested offline |
-| `hotspot_bi_area.py` | Area of the BI at every eBird hotspot | NDVI raster, hotspot workbook | `Bengaluru_Hotspot_BI_Area_2026.xlsx` | Real data |
-| `ferns_residency_map.py` | BIs in a 400 x 520 m box around Ferns Residency, on satellite imagery | NDVI raster | `ferns_residency_map.html` / `.png`, CSV | Real data; satellite download not tested offline |
-| `detect_lakes_ndwi.py` | Lakes from NDWI | raster with NDWI in band 2 | `lakes.geojson` | Made-up data only; not yet run on real NDWI |
-| `gee/export_ndvi_ndwi.js` | Creates the NDVI + NDWI raster | Google Earth Engine account | GeoTIFF in Google Drive | Cannot be tested outside Earth Engine |
+| `prepare_boundary.py` | Unions 243 BBMP wards, repairs geometry, closes `<=15 m` seams | Internet | `bbmp_boundary_FINAL.geojson` | Real Data{Meet} wards |
+| `detect_bis.py` | Finds microBIs & macroBIs; exports centroids + 10 boundary `(lat, lon)` points | NDVI raster, boundary | `microBIs_full.geojson`, `macroBIs.geojson`, summary CSVs | Real NDVI (`4,845` micro, `765` macro) + `pytest` |
+| `ferns_residency_map.py` | Task 1: `400 x 520 m` satellite map around Ferns Residency (`13.057712, 77.640010`) | NDVI raster | `ferns_residency_map.html`, `.png`, `ferns_residency_BIs.csv` | Real NDVI + Esri satellite PNG rendered |
+| `hotspot_bi_area.py` | Task 2: Unrestricted BI area, center/10-pt boundary & nearby BIs (`<=500 m`) for 744 hotspots | NDVI raster, hotspot workbook | `Bengaluru_Hotspot_BI_Area_2026.xlsx` (`Hotspot BI areas`, `Nearby BIs`, `Notes`), CSVs | Real NDVI + 744 hotspots + `pytest` |
+| `make_interactive_map.py` | Zoomable map of all microBIs with satellite toggle, ruler & ID search | `microBIs_full.geojson` | `bangalore_microBIs_interactive.html` | Headless browser search/popup check |
+| `plot_bis_in_boundary.py` | Verifies BI centroids lie inside BBMP limits | BI GeoJSON, boundary | `*_in_boundary.png` | Real run (`0` outside) |
+| `bi_distributions.py` | `0.1`-acre area histogram & NDVI mean/SD breakdown | `microBIs_summary.csv` | `hist_*.png`, `microBI_*.csv` | Real run |
+| `detect_lakes_ndwi.py` | Water-body detection from Band 2 NDWI | 2-band raster, boundary | `lakes.geojson`, `lakes_summary.csv` | Synthetic `pytest` check (not yet run on real NDWI) |
+| `gee/export_ndvi_ndwi.js` | Google Earth Engine Sentinel-2 export script | GEE account | GeoTIFF in Google Drive | Run inside GEE Code Editor |
 
-## Example results (our Bengaluru run)
+---
 
-These come from our `Bangalore_NDVI.tif`, clipped to the BBMP boundary, NDVI >= 0.4, thin-bridge fix on.
-Re-running with another raster gives different numbers.
+## Key Bengaluru Results
 
-* microBIs: **4,845**; macroBIs: **765**; none outside the boundary.
-* microBI mean NDVI **0.535**, standard deviation **0.048**. Within +/-1, 2, 3 standard deviations:
-  3,245 (67.0 %), 4,660 (96.2 %), 4,838 (99.9 %).
-* Most microBIs are small: the most common size bin is 0.5 to 0.6 acres (950 microBIs), and the counts fall
-  steadily towards 4 acres.
-* eBird hotspots (744): 218 lie on a green pixel, 384 do not (the nearest BI is reported with its distance),
-  and 142 are outside the raster.
-* Ferns Residency: the BI at the hotspot is 13.06 acres with plain connectivity, but only 1.36 acres with the
-  thin-bridge fix, which shows how much the limitation below matters.
+* **City-wide BIs (BBMP, thin-bridge fix):** **4,845 microBIs** and **765 macroBIs** (`0` centroids outside BBMP).
+* **MicroBI NDVI:** Mean **0.535**, SD **0.048** (`67.0%` within `±1 SD`, `96.2%` within `±2 SD`, `99.9%` within `±3 SD`). Peak size bin: `0.5–0.6` acres (`950` microBIs).
+* **Task 1 — Ferns Residency (`13.057712, 77.640010`):** **14 BIs** with thin-bridge fix (`7` microBIs, main patch **1.360 acres**) vs. **20 BIs** with plain connectivity (`1` macroBI at **13.056 acres** + `5` microBIs).
+* **Task 2 — eBird Hotspots (`744` total, unrestricted BI size):**
+  * *Plain connectivity:* **218** Inside BI, **384** Nearest BI (`<=500 m`), **0** No BI nearby, **142** Outside raster.
+  * *Thin-bridge fix:* **183** Inside BI, **419** Nearest BI (`<=500 m`), **0** No BI nearby, **142** Outside raster.
+  * *Nearby BIs:* **40,564** hotspot-to-nearby-BI pairs within `500 m` across both variants, each with distance, central `lat`/`lon`, and `10` boundary `(lat, lon)` points.
 
-## Known limitations (read before using the numbers)
+---
 
-1. **Thin strips merge patches.** Two large green areas joined by even a 1-pixel-wide strip become one BI.
-   `--no-bridge-fix` gives plain connectivity; the default removes thin bridges. The two give very different areas
-   (median BI area at hotspots: 5.2 acres plain vs 2.6 acres with the fix). Which one is "right" is still an open
-   question for the professor.
-2. **NDVI cannot tell crops from natural vegetation.** Farmland can pass the 0.4 threshold. We clip to the city
-   boundary to limit this, but parks, gardens, lawns and crops can all be counted. NDVI >= 0.4 is a common
-   vegetation threshold, not a measured "percent vegetation cover".
-3. **The raster has a date.** Check which period your NDVI composite covers; it may not match the bird data period.
-4. **Boundary matters.** The Bangalore Urban district is about three times the size of the city. Everyone
-   comparing results (for example in R and Python) must use the same boundary file. Our boundary closes gaps of
-   up to 15 m between ward polygons. Our first published lists used the boundary without that step: 3 of the
-   4,845 microBIs and 10 of the 765 macroBIs differ. To reproduce the first lists exactly, run
-   `prepare_boundary.py --gap-m 0`.
-5. **Hotspot pins are not always on vegetation** (roads, lake edges). For those we report the nearest BI and the
-   distance; read the distance before using the area.
-6. **Lake area is not the official lake area.** It is the water seen in one composite image.
+## Known Limitations & Reproducibility Notes
+
+1. **Plain vs. Thin-Bridge Connectivity:** A single 1-pixel (`~10 m`) green strip merges adjacent patches under plain connectivity (Ferns Residency: `13.056 ac` plain vs. `1.360 ac` bridge-fix; hotspot median: `5.2 ac` vs. `2.6 ac`). Both are reported side-by-side.
+2. **NDVI Vegetation Scope:** `NDVI >= 0.4` captures all dense green vegetation (parks, avenue trees, lawns, crops).
+3. **Raster Date vs. Bird Period:** Confirm the Sentinel-2 composite dates in `Bangalore_NDVI.tif` against the eBird observation window (`Oct 2025 – Sep 2026`).
+4. **Boundary Reproducibility:** Closing `<=15 m` ward gaps shifts `3` of `4,845` microBIs and `10` of `765` macroBIs. Run `prepare_boundary.py --gap-m 0` to reproduce the pre-gap-closed lists exactly.
+5. **Hotspot Coverage:** `142` Bengaluru Rural hotspots lie outside the default `lat 12.75–13.15, lon 77.35–77.85` raster box; expand `REGION` in `gee/export_ndvi_ndwi.js` to include them.
+
+---
 
 ## Tests
 
-```
+```bash
 python -m pytest
 ```
-The tests use small made-up data with known answers (for example: diagonal pixels form one BI; the thin-bridge fix
-splits two blocks joined by a strip; lake detection ignores small specks).
 
-## Data and licences
+All **6 automated tests** verify 8-connectivity, area/NDVI filtering, thin-bridge separation, boundary clipping, central + 10-point perimeter accuracy, nearby-BI matching, and NDWI lake speck filtering on synthetic rasters.
 
-Data is not stored in this repository (see `data/README.md`). The city boundary comes from Data{Meet}
-Municipal_Spatial_Data, bird data from eBird.
-Check each source's terms before sharing the data. No licence has been chosen for the code yet.
+## Data & Licences
 
-## Authors
-
-Fill in the names of the team members and the professor.
+Raw satellite rasters, eBird spreadsheets, and generated outputs are excluded via `.gitignore` (see `data/README.md`). Boundary polygons originate from Data{Meet} `Municipal_Spatial_Data`; avian observations originate from eBird.

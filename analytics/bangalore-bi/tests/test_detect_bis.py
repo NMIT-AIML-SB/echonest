@@ -63,3 +63,35 @@ def test_end_to_end_micro_macro_and_boundary_clip(tmp_path):
     assert 0.5 <= r["micro"]["area_acres"].iloc[0] <= 4.0
     assert r["macro"]["area_acres"].iloc[0] > 4.0
     assert r["microBIs_outside"] == 0 and r["macroBIs_outside"] == 0
+    # Central lat/lon + 10 boundary points on every microBI & macroBI
+    for gdf in (r["micro"], r["macro"]):
+        row = gdf.iloc[0]
+        assert -90 <= row["lat"] <= 90 and -180 <= row["lon"] <= 180
+        pts = [(row[f"b{i}_lat"], row[f"b{i}_lon"]) for i in range(1, 11)]
+        assert len(pts) == 10 and len(set(pts)) >= 8
+        ext = row["geometry"].exterior
+        from shapely.geometry import Point
+        for la, lo in pts:
+            assert ext.distance(Point(lo, la)) < 1e-4
+
+
+def test_hotspot_nearby_bis_and_boundary_points(tmp_path):
+    import pandas as pd
+    import hotspot_bi_area as hba
+
+    ndvi = np.full((120, 120), 0.1, dtype="float32")
+    ndvi[20:26, 20:26] = 0.7      # BI A: 6x6 px (~0.9 ac)
+    ndvi[20:26, 40:46] = 0.7      # BI B: 6x6 px, ~200 m east of BI A
+    path = tmp_path / "ndvi.tif"
+    _write_tif(path, [ndvi], res=0.0001, west=77.50, north=13.05)
+    arr, t, bounds = hba.load_utm(str(path))
+    # Hotspot right inside BI A (row 22, col 22 -> lon=77.50225, lat=13.04775)
+    hs = pd.DataFrame([{"District": "D", "Hotspot ID": "H1", "Hotspot Name": "Inside A",
+                        "Latitude": 13.04775, "Longitude": 77.50225}])
+    out, nearby = hba.analyze_hotspots(hs, arr, t, bounds, search_radius_m=500)
+    assert out.loc[0, "BI match"] == "Inside BI"
+    assert out.loc[0, "Nearby BIs count (<=500m)"] == 2
+    assert pd.notna(out.loc[0, "Nearest other BI dist (m)"]) and 140 < out.loc[0, "Nearest other BI dist (m)"] < 250
+    plain_nb = nearby[nearby["Version"] == "plain"]
+    assert len(plain_nb) == 2
+    assert all(pd.notna(plain_nb.iloc[0][f"b{i}_lat"]) for i in range(1, 11))

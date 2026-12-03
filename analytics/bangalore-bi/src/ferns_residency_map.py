@@ -33,6 +33,8 @@ from shapely.geometry import Point as shapely_point, Polygon, shape
 from shapely.ops import unary_union, transform as shp_transform
 import geopandas as gpd
 
+from detect_bis import bi_boundary_coords, boundary_point_dict
+
 NDVI_TIF       = "Bangalore_NDVI.tif"
 CENTER_LAT, CENTER_LON = 13.057712, 77.640010          # Ferns Residency (given by the professor)
 HOTSPOT_XLSX   = "Bengaluru_Hotspot_Annual_Summary_2026.xlsx"   # optional: also marks the eBird hotspot pin
@@ -64,10 +66,21 @@ def load_utm(path):
     return out, t
 
 
+def whole_patch_geometry(lab, objects, label_id, t):
+    """Exact UTM polygon for the full BI component `label_id`."""
+    slc = objects[label_id - 1]
+    sub = (lab[slc] == label_id).astype("uint8")
+    st = t * Affine.translation(slc[1].start, slc[0].start)
+    parts = [shape(g) for g, _ in shapes(sub, mask=sub == 1, transform=st, connectivity=8)]
+    return parts[0] if len(parts) == 1 else unary_union(parts)
+
+
 def bis_in_view(ndvi, t, mask, box_m, window_m):
-    """BIs touching the box. Returns a GeoDataFrame (UTM) with the whole-BI area and the drawn shape."""
+    """BIs touching the box. Returns a GeoDataFrame (UTM) with whole-BI area, center, 10 boundary pts, and drawn shape."""
     lab, n = ndimage.label(mask, structure=STRUCT8)
     counts = np.bincount(lab.ravel(), minlength=n + 1)
+    objects = ndimage.find_objects(lab)
+    to_wgs = Transformer.from_crs(UTM_CRS, "EPSG:4326", always_xy=True)
 
     def rc(b):   # (minx, miny, maxx, maxy) -> row/col slices
         c0 = int(np.floor((b[0] - t.c) / t.a)); c1 = int(np.ceil((b[2] - t.c) / t.a))
@@ -87,9 +100,15 @@ def bis_in_view(ndvi, t, mask, box_m, window_m):
     rows = []
     for l in keep:
         area = counts[l] * pix_area / SQM_PER_ACRE
-        rows.append({"BI label": l, "area_acres": round(area, 3), "pixels": int(counts[l]),
-                     "mean_ndvi": round(float(mean_ndvi[l]), 3), "class": bi_class(area),
-                     "shape_clipped_to_view": bool((win == l).sum() < counts[l]), "geometry": geoms[l]})
+        clipped = bool((win == l).sum() < counts[l])
+        full_geom = whole_patch_geometry(lab, objects, l, t) if clipped else geoms[l]
+        c_lat, c_lon, pts = bi_boundary_coords(full_geom, to_wgs)
+        rows.append({
+            "BI label": l, "area_acres": round(area, 3), "pixels": int(counts[l]),
+            "mean_ndvi": round(float(mean_ndvi[l]), 3), "class": bi_class(area),
+            "lat": c_lat, "lon": c_lon, **boundary_point_dict(pts),
+            "shape_clipped_to_view": clipped, "geometry": geoms[l],
+        })
     return gpd.GeoDataFrame(rows, geometry="geometry", crs=UTM_CRS)
 
 
@@ -126,13 +145,9 @@ def main():
     # ---- table ----
     tab = []
     for name, g in results.items():
-        w = g.to_crs("EPSG:4326")
-        c = g.geometry.representative_point()
-        cw = gpd.GeoSeries(c, crs=UTM_CRS).to_crs("EPSG:4326")
-        for (i, r), lat, lon in zip(w.iterrows(), cw.y, cw.x):
-            tab.append({"version": name, "BI label": r["BI label"], "area_acres": r["area_acres"], "class": r["class"],
-                        "pixels": r["pixels"], "mean_ndvi": r["mean_ndvi"], "lat": round(lat, 6), "lon": round(lon, 6),
-                        "shape_clipped_to_view": r["shape_clipped_to_view"]})
+        for _, r in g.drop(columns="geometry").iterrows():
+            rec = {"version": name, **{k: r[k] for k in r.index}}
+            tab.append(rec)
     pd.DataFrame(tab).sort_values(["version", "area_acres"], ascending=[True, False]).to_csv("ferns_residency_BIs.csv", index=False)
 
     # ---- interactive map ----
@@ -147,7 +162,9 @@ def main():
             col = CLASS_COLOR[r["class"]]
             note = "<br><i>Shape clipped to the map window; area is of the whole BI.</i>" if r["shape_clipped_to_view"] else ""
             pop = (f"<b>{r['class']}</b><br>Area: <b>{r['area_acres']:.3f} acres</b><br>Pixels: {r['pixels']}"
-                   f"<br>Mean NDVI: {r['mean_ndvi']:.3f}<br>Version: {name}{note}")
+                   f"<br>Mean NDVI: {r['mean_ndvi']:.3f}<br>Center: ({r['lat']:.6f}, {r['lon']:.6f})"
+                   f"<br>Boundary (10 pts): <small>{r['boundary_points_10']}</small>"
+                   f"<br>Version: {name}{note}")
             folium.GeoJson(r["geometry"].__geo_interface__, style_function=lambda f, c=col: {
                 "color": c, "weight": 3, "fillColor": c, "fillOpacity": 0.22},
                 popup=folium.Popup(pop, max_width=300)).add_to(fg)
